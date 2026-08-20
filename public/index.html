@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Local Chat Demo</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #161923;
+    --border: #262b3a;
+    --text: #e8eaf0;
+    --muted: #7a8099;
+    --accent: #5b8cff;
+    --self-bubble: #2c4bd4;
+    --other-bubble: #1f2333;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+  }
+  #app {
+    width: 100%;
+    max-width: 480px;
+    height: 100vh;
+    max-height: 760px;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  header {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+  #status {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  #status .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #444;
+  }
+  #status.connected .dot { background: #3ecf70; }
+  #status.connecting .dot { background: #e0b13e; }
+
+  #messages {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .msg { max-width: 78%; display: flex; flex-direction: column; gap: 3px; }
+  .msg.self { align-self: flex-end; align-items: flex-end; }
+  .msg.other { align-self: flex-start; align-items: flex-start; }
+  .bubble {
+    padding: 9px 13px;
+    border-radius: 14px;
+    font-size: 14px;
+    line-height: 1.4;
+    word-wrap: break-word;
+  }
+  .msg.self .bubble { background: var(--self-bubble); color: white; border-bottom-right-radius: 4px; }
+  .msg.other .bubble { background: var(--other-bubble); border-bottom-left-radius: 4px; }
+  .meta { font-size: 11px; color: var(--muted); padding: 0 4px; }
+
+  #composer {
+    display: flex;
+    gap: 8px;
+    padding: 14px;
+    border-top: 1px solid var(--border);
+  }
+  #text {
+    flex: 1;
+    background: var(--other-bubble);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 10px 16px;
+    color: var(--text);
+    font-size: 14px;
+    outline: none;
+  }
+  #text:focus { border-color: var(--accent); }
+  #send {
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 20px;
+    padding: 0 20px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #send:disabled { opacity: 0.4; cursor: not-allowed; }
+  #empty {
+    margin: auto;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Local Chat Demo</h1>
+    <div id="status" class="connecting"><span class="dot"></span><span id="status-text">Connecting…</span></div>
+  </header>
+  <div id="messages"><div id="empty">No messages yet — say something.</div></div>
+  <form id="composer">
+    <input id="text" type="text" placeholder="Type a message" autocomplete="off" disabled />
+    <button id="send" type="submit" disabled>Send</button>
+  </form>
+</div>
+
+<script>
+  // Local server: same host the page was loaded from, no AWS involved.
+  const WS_URL = `ws://${location.host}`;
+  const HISTORY_URL = `http://${location.host}/history`;
+
+  const username = localStorage.getItem("chat_username") ||
+    (() => {
+      const n = prompt("Pick a display name", "guest") || "guest";
+      localStorage.setItem("chat_username", n);
+      return n;
+    })();
+
+  const messagesEl = document.getElementById("messages");
+  const emptyEl = document.getElementById("empty");
+  const textEl = document.getElementById("text");
+  const sendBtn = document.getElementById("send");
+  const statusEl = document.getElementById("status");
+  const statusText = document.getElementById("status-text");
+  const form = document.getElementById("composer");
+
+  let ws;
+
+  function setStatus(state, label) {
+    statusEl.className = state;
+    statusText.textContent = label;
+  }
+
+  function renderMessage(msg) {
+    if (emptyEl.parentNode) emptyEl.remove();
+    const isSelf = msg.username === username;
+    const wrap = document.createElement("div");
+    wrap.className = `msg ${isSelf ? "self" : "other"}`;
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.textContent = msg.text;
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const time = new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    meta.textContent = isSelf ? time : `${msg.username} · ${time}`;
+
+    wrap.appendChild(bubble);
+    wrap.appendChild(meta);
+    messagesEl.appendChild(wrap);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  async function loadHistory() {
+    try {
+      const res = await fetch(HISTORY_URL);
+      const data = await res.json();
+      (data.messages || []).forEach(renderMessage);
+    } catch (err) {
+      console.warn("Could not load history", err);
+    }
+  }
+
+  function connect() {
+    setStatus("connecting", "Connecting…");
+    ws = new WebSocket(`${WS_URL}?name=${encodeURIComponent(username)}`);
+
+    ws.onopen = () => {
+      setStatus("connected", "Connected");
+      textEl.disabled = false;
+      sendBtn.disabled = false;
+      textEl.focus();
+    };
+
+    ws.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+      if (data.type === "message") renderMessage(data.message);
+    };
+
+    ws.onclose = () => {
+      setStatus("connecting", "Reconnecting…");
+      textEl.disabled = true;
+      sendBtn.disabled = true;
+      setTimeout(connect, 2000);
+    };
+
+    ws.onerror = () => ws.close();
+  }
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = textEl.value.trim();
+    if (!text || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ action: "sendMessage", text }));
+    textEl.value = "";
+  });
+
+  loadHistory().then(connect);
+</script>
+</body>
+</html>
